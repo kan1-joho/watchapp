@@ -2011,7 +2011,7 @@ function createViewer({ doc, root, getDb, canFetch = () => true, timed = p => p,
 
 // ---- app.js ----
 // 保存先のDB名の上書き（STEP 2-B2 S0）。確認用ビルド（node build.mjs --db-name … --out …）だけが、この宣言の値を書き換える（メモリ上のみ。ソースは変えない）。
-// 通常ビルドは undefined のまま = db.js の既定の DB名（本番と同じ 'kyudo-unused-default'）を使う。db.js は変更しない
+// 通常ビルドの既定値は未使用の 'kyudo-unused-default'。この本番移植候補では BUILD_DB_NAME に 'kyudo-hit-position' を明示し、main の v1 DB を引き継ぐ。db.js の既定値は変更しない
 const BUILD_DB_NAME = "kyudo-hit-position";
 
 // 4秒を超えて遅れて開いた接続は閉じ、保存可能な状態には戻さない（未保存のまま）
