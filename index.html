@@ -1045,9 +1045,23 @@ function saveShots(db, ctx, byMember, opts = {}) {
           const nc = pdbInspect(p, rows); // 保存開始時点で進行情報と記録が不一致なら、何も書かずに拒否
           if (nc) return t.fail(progressError(nc));
           if (ctx.round > p.cursor.round) return t.fail(stale('round_out_of_range', '保存先の立が現在の立より先です', { round: ctx.round, cursor: p.cursor.round }));
+          // 同じ立・同じ部員の4射を別画面が先に更新していないか、削除前に同一トランザクション内で照合する。
+          // expectedByMember はこの保存要求を発行した時点の直前状態。画面間で変更があれば、置換せず停止する。
+          const expected = opts.expectedByMember;
+          if (!expected || typeof expected !== 'object') return t.fail(new TypeError('保存前の射記録がありません'));
+          for (const mid of ids) {
+            const want = expected[mid];
+            if (!Array.isArray(want) || want.length !== SHOTS) return t.fail(new TypeError('保存前の射記録が正しくありません'));
+            const actual = Array(SHOTS).fill(null);
+            for (const row of rows) {
+              if (row.memberId !== mid || row.round !== ctx.round) continue;
+              actual[row.shotIndex] = { status: row.status, ...(row.status === 'located' ? { x: row.x, y: row.y } : {}) };
+            }
+            if (JSON.stringify(actual) !== JSON.stringify(want)) return t.fail(stale('round_mismatch', '同じ立の記録が別の画面で変更されています', { memberId: mid, round: ctx.round }));
+          }
           for (const mid of ids) {
             const [lo, hi] = cardBounds(pid, mid, ctx.round);
-            st.delete(IDBKeyRange.bound(lo, hi, false, true)); // 対象カードの既存の射を削除（他の部員・他の立には触れない）
+            st.delete(IDBKeyRange.bound(lo, hi, false, true)); // 照合に成功した対象カードだけ置き換える
             byMember[mid].forEach((r, i) => {
               if (r) st.put({ id: shotKey(pid, mid, ctx.round, i), sessionId: pid, memberId: mid, round: ctx.round, shotIndex: i, status: r.status, ...(r.status === 'located' ? { x: r.x, y: r.y } : {}), updatedAt: now });
             });
@@ -2050,7 +2064,7 @@ function startApp(env = {}) {
 
   let roster = [];                 // DBの全部員（非表示を含む）
   let activeMembers = [], store = null; // 練習の画面の Store と、その部員（練習の画面のときだけ持つ）
-  let saveState = 'pending', saveReason = '', unsaved = new Set(), savedJson = ''; // 保存状態: pending / ok / unavailable
+  let saveState = 'pending', saveReason = '', unsaved = new Set(), savedJson = '', issuedJson = ''; // savedJson: 最後に保存成功した状態 ／ issuedJson: 発行済み保存も含む直近の期待状態
   let screenMode = 'list', pHeld = null, pInfo = null, busy = false, advancing = false; // 画面の種類: list（通常の練習一覧）／ rescue（退避用の一覧。記録できない）／ practice（練習。現在の立だけ）。旧データ（test-session）の記録画面はない。pHeld: 練習の保存先 { practiceId, cursorRound, rev }。busy: 立送り・開始の処理中（操作を止める）
   let db = null, dbPending = true, syncing = false, deferred = false, blocked = false, locked = false, tab = 'rec'; // locked: この画面は保存できない（または記録してはいけない）ため、記録・部員管理・CSV出力を禁止する
   let listData = null, rescueInfo = null, listNotice = '', b1Ids = new Set(), rescueOk = false; // listData: 一覧の読み取り結果（listPractices）／ rescueInfo: 退避用の一覧の理由／ b1Ids: この版で再開できないと分かった練習 ／ rescueOk: 停止画面に「練習一覧を開く」を出してよいか
@@ -2090,16 +2104,18 @@ function startApp(env = {}) {
   // 部員単位の保存: 最後に保存成功した状態と差分のある部員の射だけを置き換える
   function persist(s) {
     if (!db) return;
-    const snap = JSON.stringify(s.records), targets = changedMembers(savedJson, snap);
+    const snap = JSON.stringify(s.records), targets = changedMembers(issuedJson || savedJson, snap);
     if (!targets.length) return;
-    const t = gate.begin(), byMember = {};
-    for (const id of targets) byMember[id] = s.records[id];
-    const p = saveShots(db, saveCtx(), byMember, { epoch }).then(() => { const r = gate.ok(t); if (r.commit) savedJson = snap; if (r.clearUnsaved) unsaved = new Set(); render(); },
+    const base = JSON.parse(issuedJson || savedJson || '{}'), expectedByMember = {}, t = gate.begin(), byMember = {};
+    for (const id of targets) { byMember[id] = s.records[id]; expectedByMember[id] = base[id] || Array(SHOTS).fill(null); }
+    // 保存要求を発行した時点で期待状態を進める。連続タップによる後続保存は直前の発行済み状態と照合する。
+    issuedJson = snap;
+    const p = saveShots(db, saveCtx(), byMember, { epoch, expectedByMember }).then(() => { const r = gate.ok(t); if (r.commit) savedJson = snap; if (r.clearUnsaved) unsaved = new Set(); render(); },
       err => {
         const r = gate.fail(t, err);
         if (r.markUnsaved) unsaved = keyDiff(savedJson, snap);
-        if (r.lock) lockApp(r.lock.kind, r.lock.info); // 別の画面で練習の状態が変わった／進行情報が不一致: 世代にかかわらず停止し、未保存の射は画面に残す
-        else if (r.warn === 'latest') say('保存に失敗しました。未保存の射に印を付けています', true);
+        if (r.lock) lockApp(r.lock.kind, r.lock.info); // 別画面で同じカードが変更されていたら、上書きせず停止
+        else if (r.warn === 'latest') { issuedJson = savedJson; say('保存に失敗しました。未保存の射に印を付けています', true); }
         else if (r.warn === 'old') say('前の記録の保存に失敗しました。ページを再読み込みして、記録を確認してください', true);
         render();
       });
@@ -2378,7 +2394,7 @@ function startApp(env = {}) {
     for (const m of members) init[m.id] = Array(SHOTS).fill(null);
     for (const r of rs.shots) init[r.memberId][r.shotIndex] = r.status === 'located' ? { status: 'located', x: r.x, y: r.y } : { status: 'unlocated_miss' };
     const ns = makeStore(members, init);
-    activeMembers = members; store = ns; gate.newGeneration(); savedJson = JSON.stringify(ns.state.records); unsaved = new Set(); drag = null; deferred = false;
+    activeMembers = members; store = ns; gate.newGeneration(); savedJson = JSON.stringify(ns.state.records); issuedJson = savedJson; unsaved = new Set(); drag = null; deferred = false;
     screenMode = 'practice'; pHeld = { ...rs.held }; pInfo = { mode: rs.mode, date: date || (pInfo && pInfo.date) || '' };
     if (rs.mode === MODE_MEMBER_ORDER) { const k = members.findIndex(m => init[m.id].includes(null)); ns.goto(k >= 0 ? k : members.length - 1); }
   }
@@ -2505,7 +2521,7 @@ function startApp(env = {}) {
   async function refreshList() { listData = await withTimeout(listPractices(db), timeoutMs); listSig = ''; render(); }
   // 練習の画面を閉じて、一覧へ移る（Store・保存状態を破棄する。呼ぶ前に、未保存がないことを確認しておく）
   function enterList(mode, copy) {
-    screenMode = mode; store = null; activeMembers = []; pHeld = null; gate.newGeneration(); savedJson = ''; unsaved = new Set(); drag = null; deferred = false; rescueInfo = copy || null; listSig = '';
+    screenMode = mode; store = null; activeMembers = []; pHeld = null; gate.newGeneration(); savedJson = ''; issuedJson = ''; unsaved = new Set(); drag = null; deferred = false; rescueInfo = copy || null; listSig = '';
   }
   // いまのDBの状態（一覧の読み取り）から、切り替え・開始の expected を作る。一覧に表示していた状態と違えば null（画面の状態が古い）
   function expectedFromList(fresh, shown) {
@@ -2753,7 +2769,7 @@ function startApp(env = {}) {
       saveState = 'unavailable'; saveReason = blocked ? '他のタブが使用中です' : (practiceFailed ? '練習情報の読み込みに失敗: ' : '') + `${e && e.name || ''} ${e && e.message || ''}`.trim() || '原因不明';
       say(`部員名簿を読み込めません（${saveReason}）。${blocked ? '他のタブやホーム画面のアプリを閉じて、' : ''}保存領域を確認し、再読み込みしてください`, true);
       // 名簿または保存済みの記録を正常に読めないときは、記録画面を使えない状態にする（仮名簿・一部だけの名簿では記録させない）
-      store = null; activeMembers = []; savedJson = ''; unsaved = new Set(); roster = [];
+      store = null; activeMembers = []; savedJson = ''; issuedJson = ''; unsaved = new Set(); roster = [];
     }
     dbPending = false; render(); rosterView.render();
   })();
