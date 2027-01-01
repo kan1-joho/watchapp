@@ -53,16 +53,21 @@ self.addEventListener('fetch', event => {
   if (url.origin !== self.location.origin || !url.href.startsWith(SCOPE_URL)) return;
 
   if (request.mode === 'navigate') {
-    // 起動・画面遷移はwatchapp専用キャッシュを最優先する。
+    // アプリ本体のURLだけを制御する。browser.html等の補助ページは
+    // キャッシュにも応答にも使わず、通常のネットワーク処理に任せる。
+    const scopePath = new URL(SCOPE_URL).pathname;
+    const indexPath = new URL(INDEX_URL).pathname;
+    if (url.pathname !== scopePath && url.pathname !== indexPath) return;
+
+    // 起動URLはwatchapp専用キャッシュを最優先する。
     event.respondWith((async () => {
       const cache = await caches.open(CACHE_NAME);
       return (await cache.match(INDEX_URL)) ||
         (await cache.match(SCOPE_URL)) ||
-        (await cache.match(request)) ||
         fetch(request);
     })());
 
-    // オンライン時だけ、次回起動用に最新HTMLをバックグラウンド更新する。
+    // アプリ本体のURLだけを次回起動用に更新する。
     event.waitUntil((async () => {
       try {
         const response = await fetch(request);
