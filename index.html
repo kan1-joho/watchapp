@@ -1520,7 +1520,10 @@ async function buildExport(data, opts = {}) {
   const head = { formatVersion: BK_VERSION, dbVersion: VERSION, appBuild: APP_BUILD, exportedAt: now.toISOString(), counts };
   if (!reasons.length) {
     const checksum = await sha256Hex(canonical(clean));
-    return { kind: 'backup', counts, checksum, reasons, warnings: v.warnings, name: `射記録バックアップ_${bkStamp(now)}.json`, text: canonical({ format: BK_FORMAT, ...head, checksum, data: clean }) };
+    const text = canonical({ format: BK_FORMAT, ...head, checksum, data: clean });
+    const bytes = new TextEncoder().encode(text).length;
+    if (bytes > BK_MAX_BYTES) return { kind: 'none', counts, checksum, warnings: v.warnings, reasons: [`バックアップが上限の20MBを超えています（約${(bytes / 1024 / 1024).toFixed(1)}MB）。このファイルは復元できないため、射記録を分けて保存してください`] };
+    return { kind: 'backup', counts, checksum, reasons, warnings: v.warnings, name: `射記録バックアップ_${bkStamp(now)}.json`, text };
   }
   const checksum = await sha256Hex(canonical({ data: clean, specialValues: special }));
   return { kind: 'archive', counts, checksum, reasons, warnings: v.warnings, name: `【復元不可】射記録_保管用_${bkStamp(now)}.json`, text: canonical({ format: BK_ARCHIVE, ...head, restorable: false, reasons, checksum, data: clean, specialValues: special }) };
@@ -2306,7 +2309,7 @@ function startApp(env = {}) {
     if (r) {
       if (r.kind === 'backup') lines.push(['正常なバックアップを作成しました。「バックアップを保存」を押してください', 'okmsg'], [bkCountText(r.counts)], [`checksum: ${r.checksum.slice(0, 16)}`]);
       else if (r.kind === 'archive') lines.push(['バックアップは完了していません。このデータはアプリで復元できるファイルにできません', 'err'], ...bkList(r.reasons, 'err'), [bkCountText(r.counts)]);
-      else if (r.kind === 'none') lines.push(['ファイルを作成できません。忠実に保存できない値があります', 'err'], ...bkList(r.reasons, 'err'));
+      else if (r.kind === 'none') lines.push(['ファイルを作成できません。理由を確認してください', 'err'], ...bkList(r.reasons, 'err'));
       else lines.push(...bkList(r.reasons));
       lines.push(...bkList(r.warnings, 'note'));
       const n = bkUnsaved(); if (n) lines.push([`未保存の射が${n}件あります。未保存の記録は含まれません`, 'err']);
