@@ -1522,7 +1522,7 @@ async function buildExport(data, opts = {}) {
     const checksum = await sha256Hex(canonical(clean));
     const text = canonical({ format: BK_FORMAT, ...head, checksum, data: clean });
     const bytes = new TextEncoder().encode(text).length;
-    if (bytes > BK_MAX_BYTES) return { kind: 'none', counts, checksum, warnings: v.warnings, reasons: [`バックアップが上限の20MBを超えています（約${(bytes / 1024 / 1024).toFixed(1)}MB）。このファイルは復元できないため、射記録を分けて保存してください`] };
+    if (bytes > BK_MAX_BYTES) return { kind: 'none', counts, checksum, warnings: v.warnings, reasons: [`バックアップが上限の20MBを超えています（約${(bytes / 1024 / 1024).toFixed(1)}MB）。この端末では復元可能なバックアップを作成できません`] };
     return { kind: 'backup', counts, checksum, reasons, warnings: v.warnings, name: `射記録バックアップ_${bkStamp(now)}.json`, text };
   }
   const checksum = await sha256Hex(canonical({ data: clean, specialValues: special }));
@@ -2107,10 +2107,13 @@ function startApp(env = {}) {
   // 部員単位の保存: 最後に保存成功した状態と差分のある部員の射だけを置き換える
   function persist(s) {
     if (!db) return;
-    const snap = JSON.stringify(s.records), targets = changedMembers(issuedJson || savedJson, snap);
+    const snap = JSON.stringify(s.records), targets = [...new Set([
+      ...changedMembers(issuedJson || savedJson, snap),
+      ...changedMembers(savedJson, snap)
+    ])];
     if (!targets.length) return;
-    const base = JSON.parse(issuedJson || savedJson || '{}'), expectedByMember = {}, t = gate.begin(), byMember = {};
-    for (const id of targets) { byMember[id] = s.records[id]; expectedByMember[id] = base[id] || Array(SHOTS).fill(null); }
+    const snapshot = JSON.parse(snap), base = JSON.parse(issuedJson || savedJson || '{}'), expectedByMember = {}, t = gate.begin(), byMember = {};
+    for (const id of targets) { byMember[id] = snapshot[id]; expectedByMember[id] = base[id] || Array(SHOTS).fill(null); }
     // 保存要求を発行した時点で期待状態を進める。連続タップによる後続保存は直前の発行済み状態と照合する。
     issuedJson = snap;
     const p = saveShots(db, saveCtx(), byMember, { epoch, expectedByMember }).then(() => { const r = gate.ok(t); if (r.commit) savedJson = snap; if (r.clearUnsaved) unsaved = new Set(); render(); },
