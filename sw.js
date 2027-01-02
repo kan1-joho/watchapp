@@ -4,11 +4,12 @@
 // GitHub Pagesではcheckappと同一オリジンのため、他アプリのキャッシュを消さないよう
 // shot-record-shell-* とは別の名前空間を使う。
 const CACHE_PREFIX = 'watchapp-shell-';
-const CACHE_NAME = CACHE_PREFIX + 'v1';
+const CACHE_NAME = CACHE_PREFIX + 'v2';
 const SCOPE_URL = self.registration.scope;
 const INDEX_URL = new URL('index.html', SCOPE_URL).href;
 const MANIFEST_URL = new URL('manifest.webmanifest', SCOPE_URL).href;
-const ICON_URL = new URL('icon.svg', SCOPE_URL).href;
+const ICON_URLS = ['apple-touch-icon.png', 'icon-192.png', 'icon-512.png']
+  .map(name => new URL(name, SCOPE_URL).href);
 
 self.addEventListener('install', event => {
   event.waitUntil((async () => {
@@ -22,7 +23,7 @@ self.addEventListener('install', event => {
     await cache.put(SCOPE_URL, response.clone());
 
     // manifest/iconは補助資産。取得失敗だけでアプリ本体の導入を妨げない。
-    for (const url of [MANIFEST_URL, ICON_URL]) {
+    for (const url of [MANIFEST_URL, ...ICON_URLS]) {
       try {
         const asset = await fetch(url, { cache: 'reload' });
         if (asset.ok) await cache.put(url, asset);
